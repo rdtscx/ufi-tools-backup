@@ -1,1 +1,20 @@
-[]
+[
+  {
+    "assets": [],
+    "date": "2026-12-07T09:40:12Z",
+    "name": "v3.9.5",
+    "tag": "v3.9.5"
+  },
+  {
+    "assets": [
+      {
+        "name": "UFI-TOOLS_WEB_V4.0.0_20260326_2103.apk",
+        "size": 20290949,
+        "url": "https://github.com/rdtscx/ufi-tools-backup/releases/download/Release/UFI-TOOLS_WEB_V4.0.0_20260326_2103.apk"
+      }
+    ],
+    "date": "2026-12-07T09:40:15Z",
+    "name": "V4.0.0",
+    "tag": "Release"
+  }
+]
