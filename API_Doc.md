@@ -134,6 +134,7 @@ authorization: <SHA256(口令)的小写hex>
 | 精确匹配 | `GET /api/get_custom_head` | 读取插件内容               |
 | 精确匹配 | `GET /api/version_info`    | 应用版本信息               |
 | 精确匹配 | `GET /api/need_token`      | 是否启用口令认证           |
+| 精确匹配 | `POST /api/accept_terms`   | 保存用户已同意使用条款，可在登录前调用 |
 | 精确匹配 | `GET /api/get_theme`       | 主题配置                   |
 | 精确匹配 | `GET /api/SELinux`         | SELinux 状态               |
 | 前缀匹配 | `/api/uploads`、`/api/uploads/...` | 用户上传的文件（图片、脚本等） |
@@ -197,7 +198,7 @@ authorization: <SHA256(口令)的小写hex>
 | GET  | `/api/baseDeviceInfo`   | 获取设备总览信息（电量、温度、CPU、内存、存储、流量等） | 无          | 是 |
 | GET  | `/api/connInfo`         | 获取 `/proc/net` 各协议连接数统计        | 无                                     | 是 |
 | GET  | `/api/cellularUsage`    | 查询时间区间内的蜂窝流量用量             | `startTime`、`endTime`、`method`       | 是 |
-| POST | `/api/accept_terms`     | 记录用户已阅读使用条款                   | 无                                     | 是 |
+| POST | `/api/accept_terms`     | 记录用户已阅读使用条款                   | 无                                     | 否 |
 | POST | `/api/set_nickname`     | 设置设备别名（超 255 字符自动截断）      | JSON：`{ "nickname": "..." }`          | 是 |
 | GET  | `/api/version_info`     | 获取应用版本号、设备型号、别名、协议接受状态 | 无                                 | **否** |
 | GET  | `/api/device_id`        | 获取设备唯一 UUID（用于公告/上报接口）   | 无                                     | 是 |
@@ -523,6 +524,7 @@ GET /api/AT?command=AT%2BCGEQOSRDP%3D1&slot=0
 
 - `POST /api/sms_forward_mail`：`smtp_host`、`smtp_to`、`smtp_username`、`smtp_password` 必填；`smtp_port` 缺省为 `"465"`；`forward_dev_info` 为 `"0"`/`"1"`（转发内容是否附带设备状态信息）。保存成功后会**立即发送一封测试邮件**（发件人标识 `1145141919810`，内容 `UFI-TOOLS TEST消息`）。
 - `smtp_from` / `smtp_from_name`（可选，本次新增）：分别表示**发件邮箱**与**发件人显示名**。部分邮件服务商的「SMTP 认证用户名」与「发件邮箱」不是同一个值 —— 例如 Resend 的用户名固定是 `resend`（密码才是 API Key）、Mailjet 用 API Key 当用户名、SMTP2GO 的用户名只是中继凭据，此时**必须显式填写 `smtp_from`**，否则服务商会以「发件地址/域名未验证」拒收。`smtp_from` 留空时回退为 `smtp_username`（兼容自建邮箱、QQ 邮箱等用户名即发件人的场景）；若填写则必须包含 `@`，否则接口返回 500 `{"error":"SMTP配置出错"}`。
+- `smtp_to` 支持**逗号分隔的多个收件人**：例如 `"a@x.com, b@y.com, c@z.com"`，底层由 `InternetAddress.parse()` 拆成多条独立的 `RCPT TO`，因此收件人之间**互相可见**（如需隐藏，请各收件人分别配置或改用其他渠道）。全角逗号 `，`、全角分号 `；`、顿号 `、` 会被自动归一化为半角逗号；每个地址需有且只有一个 `@` 且不含空白字符，否则返回 500 `{"error":"SMTP配置出错"}`。读取接口返回的 `smtp_to` 始终是半角逗号 + 空格分隔的规范格式。
 - SMTP 端口决定加密方式：`465` / `2465` / `8465` / `443` / `588` 走**隐式 SSL/TLS**（连接即握手），其余端口（`25` / `587` / `2525` / `2587` 等）走 **STARTTLS**（先明文再升级）。连接强制使用 TLSv1.2 及以上。
 - `POST /api/sms_forward_curl`：`curl_text` 为完整 curl 命令模板，**必须包含** `{{sms-body}}`、`{{sms-time}}`、`{{sms-from}}` 三个占位符，保存后会发送一次测试转发。
 - `POST /api/sms_forward_dingtalk`：`webhook_url` 必填；`secret` 为可选的加签密钥；保存后会发送测试消息。
@@ -635,6 +637,8 @@ GET /api/AT?command=AT%2BCGEQOSRDP%3D1&slot=0
 | 方法 | 路径             | 描述                     | 参数                                   | 是否认证 |
 | ---- | ---------------- | ------------------------ | -------------------------------------- | -------- |
 | GET  | `/api/speedtest` | 下载测速数据（流式）     | Query：`ckSize`（块数量）、`cors`（可选） | 是     |
+| GET  | `/api/iperf3`   | 查询 iperf3 运行状态与开机自启设置 | 无 | 是 |
+| POST | `/api/iperf3`   | 启停 iperf3 或修改开机自启设置 | JSON：`enabled`、`auto_start`（布尔值，至少一个） | 是 |
 
 - 响应为 `application/octet-stream` 二进制流，内容由预生成的 **8MB 随机缓冲块** 重复 `ckSize` 次组成；
 - `ckSize` ≤ 0 或缺省时默认 `4`（即 32MB），上限 `1024`（即 8GB）；
@@ -642,6 +646,18 @@ GET /api/AT?command=AT%2BCGEQOSRDP%3D1&slot=0
 - 存在 `cors` 参数时追加 `Access-Control-Allow-Origin: *` 等响应头（供第三方网页测速使用）；
 - **并发上限 3**：已有 3 个测速连接时返回 HTTP 429（文本"测速请求过多，请稍后再试"）；
 - 客户端可通过流式读取（`ReadableStream`）统计单位时间接收字节数来计算下载速率，前端同时用它做本地测速，蜂窝测速则走 `/api/proxy`。
+
+iperf3 默认关闭；运行开关与开机自启开关独立保存。`{"enabled":true}` 启动服务，`{"enabled":false}` 停止服务；`{"auto_start":true}` 仅启用下一次应用服务启动时的自动启动，不改变当前运行状态。空 POST 请求体等同于 `{"enabled":true}`。
+
+成功响应示例（POST 另有 `"result":"success"`）：
+
+```json
+{"enabled":true,"auto_start":false,"hosts":["192.168.42.1"],"port":5201,"error":null}
+```
+
+服务仅监听可用局域网接口的私有或链路本地 IPv4 地址的 5201 端口，不监听通配地址、蜂窝或 VPN 接口。启用期间每 30 秒检查接口变化，停止后撤销检查。启动失败返回 HTTP 500 与 `error`；参数错误返回 HTTP 400。网页内网测速使用 `/api/speedtest`，无需开启 iperf3。
+
+`enabled` 表示运行开关状态，`hosts` 表示当前已监听的地址。开机自启时若局域网尚未就绪，开关保持开启并在接口就绪后重试；用户仍可关闭运行开关来取消等待。
 
 ------
 
@@ -656,6 +672,7 @@ GET /api/proxy/--https://example.com/api/xxx
 - 路径中 `/api/proxy/` 之后的剩余部分即目标 URL，`--` 前缀**可省略**（会被自动剥离）；
 - 支持任意 HTTP 方法（`GET`/`POST`/`PUT`/`PATCH`/`DELETE` 等），POST/PUT/PATCH 的请求体会原样转发（保留 `Content-Type`）；
 - 该接口受 UFI-TOOLS 鉴权保护，但 `authorization`、`kano-t`、`kano-sign` 等头**不会**被转发给目标服务器；
+- `kano-authorization` 是显式提供给目标站点的凭据，会保留并转换为目标请求的 `Authorization`，与用于 UFI 鉴权的 `authorization` 区分，头名称不区分大小写；
 - **签名注意**：本接口的 `kano-sign` 使用**原始请求路径**（`/api/proxy/--目标URL` 整体，不含 query）计算，见 1.2 节。
 
 **安全限制：**
@@ -705,6 +722,8 @@ Authorization: Bearer abc123
 ```
 
 **前端典型用法**：插件市场自定义仓库拉取、公告 API（`/api/proxy/--https://api.kanokano.cn/ufi_tools_report/...`）、蜂窝网络测速（多线程下载外部测速文件）。
+
+前端 `fetch` 和 `fetchWithTimeout` 直接访问跨源地址时会移除 `Authorization` 和 UFI 的 `kano-` 请求头；需要目标站点鉴权时，通过本机 `/api/proxy/...` 并显式设置 `kano-authorization`。
 
 ------
 

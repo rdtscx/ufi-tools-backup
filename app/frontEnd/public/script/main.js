@@ -4070,6 +4070,80 @@ function main_func() {
     }
 
     //无限测速
+    let iperf3State = null
+    let iperf3Busy = false
+    let iperf3EnabledSwitch = null
+    let iperf3AutoStartSwitch = null
+
+    const renderIperf3Status = (state) => {
+        iperf3State = state
+        iperf3EnabledSwitch?.update(state.enabled === true)
+        iperf3AutoStartSwitch?.update(state.auto_start === true)
+        const status = document.querySelector('#iperf3Status')
+        if (status) status.textContent = state.enabled && state.hosts?.length
+            ? (state.hosts || []).map(host => `${host}:${state.port}`).join(' / ')
+            : state.error || t('iperf3_stopped')
+    }
+
+    const setIperf3Busy = (busy) => {
+        iperf3Busy = busy
+        for (const control of [iperf3EnabledSwitch, iperf3AutoStartSwitch]) {
+            const input = control?.querySelector('input')
+            if (input) input.disabled = busy
+        }
+    }
+
+    const updateIperf3 = async (changes) => {
+        if (iperf3Busy) return
+        setIperf3Busy(true)
+        try {
+            const response = await fetchWithTimeout(`${KANO_baseURL}/iperf3`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(changes),
+            })
+            const state = await response.json()
+            if (!response.ok || state.result !== 'success') throw new Error(state.error || t('toast_set_failed'))
+            renderIperf3Status(state)
+            createToast(t('toast_set_success'), 'green')
+        } catch (error) {
+            if (iperf3State) renderIperf3Status(iperf3State)
+            createToast(error.message || t('toast_set_failed'), 'red')
+        } finally {
+            setIperf3Busy(false)
+        }
+    }
+
+    const openSpeedTestModal = async () => {
+        if (!(await initRequestData())) {
+            createToast(t('toast_please_login'), 'red')
+            return
+        }
+        if (!iperf3EnabledSwitch) {
+            iperf3EnabledSwitch = createSwitch({
+                text: '', value: false, onChange: enabled => updateIperf3({ enabled }),
+            })
+            iperf3AutoStartSwitch = createSwitch({
+                text: '', value: false, onChange: auto_start => updateIperf3({ auto_start }),
+            })
+            document.querySelector('#iperf3EnabledSwitch').appendChild(iperf3EnabledSwitch)
+            document.querySelector('#iperf3AutoStartSwitch').appendChild(iperf3AutoStartSwitch)
+        }
+        showModal('#speedTestModal')
+        if (iperf3Busy) return
+        setIperf3Busy(true)
+        try {
+            const response = await fetchWithTimeout(`${KANO_baseURL}/iperf3`)
+            const state = await response.json()
+            if (!response.ok || state.error && state.enabled == null) throw new Error(state.error || t('toast_request_failed'))
+            renderIperf3Status(state)
+        } catch (error) {
+            createToast(error.message || t('toast_request_failed'), 'red')
+        } finally {
+            setIperf3Busy(false)
+        }
+    }
+
     let loopSpeedTestTimer = null;
     const handleLoopMode = async (e) => {
         if (!(await initRequestData())) {
@@ -4744,6 +4818,24 @@ function main_func() {
     }
     initSmsForwardModal()
 
+    //「发给」支持逗号分隔的多个收件人：JavaMail 的 InternetAddress.parse() 原生就会拆成多条 RCPT TO，
+    //所以发送层不需要改动。中文输入法默认打出的是全角逗号/顿号，JavaMail 会把它们当成地址的一部分并抛
+    //AddressException（Domain contains illegal character），这里在输入时就统一归一化为半角逗号，
+    //再交给浏览器 type="email" multiple 的逐地址校验。
+    const bindMultiRecipientInput = (el) => {
+        if (!el || el.dataset.multiRecipientBound) return
+        el.dataset.multiRecipientBound = '1'
+        el.addEventListener('input', (e) => {
+            //输入法组合过程中不要改写输入框，等候选词上屏后再归一化
+            if (e.isComposing) return
+            if (!/[，；、]/.test(el.value)) return
+            //全角与半角都是单字符，替换前后等长，光标位置不受影响
+            //（注意：type="email" 的 input 不支持 setSelectionRange，不能在这里调光标）
+            el.value = el.value.replace(/[，；、]/g, ',')
+        })
+    }
+    bindMultiRecipientInput(document.querySelector('#smtp_to'))
+
     const handleSmsForwardForm = async (e) => {
         e.preventDefault()
         const form = e.target
@@ -4764,7 +4856,11 @@ function main_func() {
         if (!smtp_password || smtp_password.trim() == '') return createToast(t('toast_please_input_smtp_pwd'), 'red')
         // 发件邮箱可留空（回退为用户名），但填了就必须是邮箱，否则服务商必拒收
         if (smtp_from && smtp_from.trim() != '' && !smtp_from.includes('@')) return createToast(t('toast_please_input_smtp_from'), 'red')
-        if (!smtp_to || smtp_to.trim() == '') return createToast(t('toast_please_input_smtp_receive'), 'red')
+        //收件人支持逗号分隔的多个地址：这里再归一化一次并逐个校验，给出比浏览器原生提示更明确的报错
+        const smtpTo = (smtp_to || '').replace(/[，；、]/g, ',').split(',').map(s => s.trim()).filter(s => s != '')
+        if (smtpTo.length == 0) return createToast(t('toast_please_input_smtp_receive'), 'red')
+        const badSmtpTo = smtpTo.find(s => (s.match(/@/g) || []).length != 1 || /\s/.test(s))
+        if (badSmtpTo) return createToast(t('toast_please_input_smtp_to').replaceAll('$email$', badSmtpTo), 'red')
 
         //请求
         try {
@@ -4781,7 +4877,7 @@ function main_func() {
                     smtp_password: smtp_password.trim(),
                     smtp_from: smtp_from ? smtp_from.trim() : '',
                     smtp_from_name: smtp_from_name ? smtp_from_name.trim() : '',
-                    smtp_to: smtp_to.trim(),
+                    smtp_to: smtpTo.join(', '),
                     forward_dev_info: forward_dev_info ? "1" : "0"
                 })
             })).json()
@@ -6832,9 +6928,23 @@ echo ${flag ? '1' : '0'} > /sys/devices/system/cpu/cpu3/online
     }
     getSELinuxStatus()
 
+    let termsChecking = false
     const initTerms = async () => {
-        if (!(await initRequestData())) {
-            return null
+        if (termsChecking || ACCEPT_TERMS) return
+        termsChecking = true
+        try {
+            if (await getTermsAcceptance()) {
+                localStorage.setItem('read_terms', '1')
+                return
+            }
+        } catch {
+            return
+        } finally {
+            termsChecking = false
+        }
+        if (document.querySelector('#kano_terms')) {
+            showModal('#kano_terms')
+            return
         }
         // 用户协议
         const md = createModal({
@@ -6849,42 +6959,32 @@ echo ${flag ? '1' : '0'} > /sys/devices/system/cpu/cpu3/online
                 createToast(t('please_accept_terms'))
                 return false
             },
-            onConfirm: () => {
+            onConfirm: async () => {
                 const text = document.querySelector("#kano_term_confirm_text")
                 // 哎呀，你怎么又没认真看😯
                 if (text.value.trim() != t("term_confirm_text")) {
                     createToast(t('please_read_terms'))
                     return false
                 }
-                fetchWithTimeout(`${KANO_baseURL}/accept_terms`, {
-                    method: "post",
-                    headers: common_headers,
-                }).then(r => r.json()).then(res => {
-                    if (res.result == "success") {
-                        createToast(t('accept'))
-                    }
-                }).finally((res) => {
-                    //同意后检查弱口令
-                    initCheckWeakToken()
-                })
-                return true
+                try {
+                    const response = await fetchWithTimeout(`${KANO_baseURL}/accept_terms`, {
+                        method: "post",
+                    })
+                    const res = await response.json()
+                    if (!response.ok || res.result !== 'success') throw new Error(t('toast_set_failed'))
+                    ACCEPT_TERMS = true
+                    localStorage.setItem('read_terms', '1')
+                    createToast(t('accept'))
+                    initCheckWeakToken().catch(console.error)
+                    return true
+                } catch (error) {
+                    createToast(error.message || t('toast_set_failed'), 'red')
+                    return false
+                }
             },
             content: `${t('useTerms')}<div style="font-size: .9rem;margin-top: 10px;"><span>${t('please_input')}:"${t('term_confirm_text')}"</span><input id="kano_term_confirm_text" type="text" style="width: 100%;margin: 6px 0;padding: 6px;"></div>`
         })
-        const cache = localStorage.getItem('read_terms')
-        try {
-            if (await getTermsAcceptance()) {
-                if (cache != "1") {
-                    localStorage.setItem('read_terms', '1')
-                }
-                return
-            }
-            showModal(md.id)
-        } catch {
-            if (cache != "1" && cache != null && cache != undefined) {
-                showModal(md.id)
-            }
-        }
+        showModal(md.id)
     }
     initTerms()
 
@@ -8457,6 +8557,7 @@ echo ${flag ? '1' : '0'} > /sys/devices/system/cpu/cpu3/online
     // initSimCardPin()
     //挂载方法到window
     const methods = {
+        openSpeedTestModal,
         exportPlugin,
         handleUFIDataManagementFormSubmit,
         switchDataMgrMethodTab,
